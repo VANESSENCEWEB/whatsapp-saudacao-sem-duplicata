@@ -54,3 +54,17 @@ Mensagem chega → Grava no buffer → Espera 30s → Sou a última?
 4. **Responde ou ignora:** um nó IF olha o resultado. Se `total > 0`, responde; se `total = 0`, encerra sem fazer nada.
 
 Os diagramas de antes e depois estão em [`docs/fluxo.md`](docs/fluxo.md), e o fluxo pronto para importar no n8n está em [`n8n/fluxo-exemplo.json`](n8n/fluxo-exemplo.json).
+
+## Por que é seguro
+
+O ponto delicado é o mesmo do problema original: várias execuções podem chegar à pergunta "sou a última?" **no mesmo instante**.
+
+Por isso a verificação e a marcação acontecem em **um único comando `UPDATE`**, que é atômico. O banco (Postgres) garante que, se duas execuções tentarem marcar as mesmas mensagens juntas, só uma consegue. A outra recebe `total = 0` e fica quieta.
+
+Se fosse feito em dois passos (primeiro *consultar*, depois *marcar*), as execuções poderiam consultar ao mesmo tempo, todas ouviriam "pode responder", e a duplicata voltaria.
+
+Além disso:
+
+- A tabela tem **RLS** (Row Level Security) ligado e nenhuma política pública: só o servidor (n8n) acessa os dados.
+- O fluxo de exemplo **não traz credenciais**: cada pessoa conecta o próprio banco ao importar.
+- Os valores entram na consulta como **parâmetros** (`$1`, `$2`), nunca colados no texto do SQL, o que evita *SQL injection*.
