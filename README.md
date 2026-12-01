@@ -68,3 +68,24 @@ Além disso:
 - A tabela tem **RLS** (Row Level Security) ligado e nenhuma política pública: só o servidor (n8n) acessa os dados.
 - O fluxo de exemplo **não traz credenciais**: cada pessoa conecta o próprio banco ao importar.
 - Os valores entram na consulta como **parâmetros** (`$1`, `$2`), nunca colados no texto do SQL, o que evita *SQL injection*.
+
+## Como testar
+
+Você vai precisar de um banco Postgres (eu usei o [Supabase](https://supabase.com)) e de um [n8n](https://n8n.io).
+
+1. **Crie a tabela:** rode [`sql/01-tabela.sql`](sql/01-tabela.sql) no editor SQL do banco.
+2. **Importe o fluxo:** no n8n, use *Import from File* e escolha [`n8n/fluxo-exemplo.json`](n8n/fluxo-exemplo.json).
+3. **Conecte o banco:** nos nós **Grava no Buffer** e **Sou a última?**, selecione a sua credencial Postgres.
+4. **Ative o fluxo** e mande três mensagens seguidas para o webhook, simulando o hóspede:
+
+```bash
+URL="https://SEU-N8N/webhook/teste-saudacao-buffer"
+
+curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "Oi"}'
+curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "tudo bem?"}'
+curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "cheguei"}'
+```
+
+5. **Confira as execuções** depois de uns 30 segundos: as duas primeiras terminam em **Ignora (não é a última)** e só a terceira chega em **Responde (simulado)**, com uma saudação só e o campo `mensagens` valendo `Oi | tudo bem? | cheguei`.
+
+> O nó de resposta é simulado de propósito. Em produção, ele é trocado pelo envio real da mensagem (no meu caso, pelo Chatwoot).
