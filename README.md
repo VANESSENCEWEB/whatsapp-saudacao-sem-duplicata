@@ -89,3 +89,15 @@ curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 
 5. **Confira as execuções** depois de uns 30 segundos: as duas primeiras terminam em **Ignora (não é a última)** e só a terceira chega em **Responde (simulado)**, com uma saudação só e o campo `mensagens` valendo `Oi | tudo bem? | cheguei`.
 
 > O nó de resposta é simulado de propósito. Em produção, ele é trocado pelo envio real da mensagem (no meu caso, pelo Chatwoot).
+
+## Limitações e próximos passos
+
+- **A tabela cresce com o tempo:** as mensagens marcadas como respondidas continuam guardadas. Vale criar uma limpeza periódica, por exemplo apagando o que tem mais de 7 dias.
+- **Depende da última execução:** se a execução da última mensagem falhar (queda do n8n, erro de rede), as anteriores já desistiram e o hóspede fica sem resposta. Um próximo passo é ter uma rotina que procure mensagens pendentes antigas e responda.
+- **30 segundos é uma escolha:** menos tempo responde mais rápido, mas aumenta a chance de cortar o hóspede no meio do raciocínio. Mais tempo junta melhor as mensagens, mas a resposta demora. O ideal é ajustar olhando conversas reais.
+
+## O que aprendi
+
+- Um bug que só aparece quando as coisas acontecem **ao mesmo tempo** não se resolve com mais um `IF`: é preciso um ponto único que decida por todos, e o banco de dados é bom nisso.
+- **Consultar e depois agir** em dois passos abre espaço para condição de corrida. Juntar tudo num comando atômico fecha essa porta.
+- Explicar o problema com uma analogia simples (os três atendentes) ajudou a mostrar o bug para quem não é da área antes de falar em código.
