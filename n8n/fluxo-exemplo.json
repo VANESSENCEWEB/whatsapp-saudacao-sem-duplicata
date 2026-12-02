@@ -1,0 +1,271 @@
+{
+  "name": "Saudação com chave de envio (exemplo)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "teste-chave-envio",
+        "options": {}
+      },
+      "name": "Recebe Mensagem (TESTE)",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        240,
+        304
+      ],
+      "id": "a3729716-2d3a-46d0-ad18-635b6c04277d"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "004e52b2-a30b-48cd-9fee-aaae80897b06",
+              "name": "conversation_id",
+              "value": "={{ $json.body?.conversation_id ?? $json.conversation_id ?? 999001 }}",
+              "type": "number"
+            },
+            {
+              "id": "8b690170-53f0-47f4-b289-1dbcd6f4ddc4",
+              "name": "content",
+              "value": "={{ $json.body?.content ?? $json.content ?? \"\" }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Normaliza Dados",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        464,
+        304
+      ],
+      "id": "db8cd16a-f0d8-489c-97f3-f71c0ede248d"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simula o \"cérebro\" do chatbot (no projeto real, o nó Motor de Estado).\n// Aqui ele sempre decide mandar a saudação de abertura.\nreturn $input.all().map((it) => ({\n  json: {\n    ...it.json,\n    abertura: true,\n    mensagens: [{ texto: 'Olá! Seja bem-vindo(a) 👋' }],\n  },\n}));"
+      },
+      "name": "Monta Resposta (simulada)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        688,
+        304
+      ],
+      "id": "5253b291-cc1a-4111-81e4-9821271f566f"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Chave de envio: dá um \"nome\" para a resposta que vai sair.\n// Duas execuções com a mesma chave na mesma conversa = resposta repetida.\nreturn $input.all().map((it) => {\n  const j = it.json;\n  const msgs = Array.isArray(j.mensagens) ? j.mensagens : [];\n  const textos = msgs.map((m) => m.texto || '');\n  let chave = '';\n  if (!j.conversation_id) chave = '';                       // sem conversa: não trava\n  else if (j.abertura) chave = 'abertura';                  // saudação / menu inicial\n  else if (msgs.length) chave = 'texto:' + textos.join('\\n'); // qualquer outro texto\n  return { json: { ...j, chaveEnvio: chave.slice(0, 1500) } };\n});"
+      },
+      "name": "Chave de envio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        912,
+        304
+      ],
+      "id": "5eba99e5-9558-4459-ba93-902ec0a2de50"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b6d850a0-296b-4b10-be47-29537536c385",
+              "leftValue": "={{ $json.chaveEnvio }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Tem chave?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        1136,
+        304
+      ],
+      "id": "d43028d3-7a9f-41fd-a564-8d54ee0fb1ad"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "select public.fn_bot_ganhou_envio($1::bigint, $2::text, 20) as ganhou;",
+        "options": {
+          "queryReplacement": "={{ [ $json.conversation_id, $json.chaveEnvio ] }}"
+        }
+      },
+      "name": "Ganhou o envio?",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1360,
+        208
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "id": "b8322042-4acb-4184-b9f2-e70eda991796"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Perdeu a disputa? Fica quieta (não retorna nada).\n// Ganhou, ou o banco falhou (ganhou indefinido)? Segue para responder.\nif ($input.first()?.json?.ganhou === false) return [];\nreturn $('Chave de envio').all();"
+      },
+      "name": "Decide envio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        208
+      ],
+      "id": "9c6df008-ee9d-4aea-bd84-0d439323f8fc"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "9ce2a6bd-3001-4fa8-ac69-0905cb3b7f52",
+              "name": "resposta",
+              "value": "={{ $json.mensagens[0].texto }} [TESTE: nada foi enviado ao WhatsApp]",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "name": "Responde (simulado)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1808,
+        304
+      ],
+      "id": "732115d9-cb22-4dca-bdfc-e78ea7cadc5b"
+    },
+    {
+      "parameters": {
+        "content": "## TESTE - Chave de envio anti-resposta duplicada\nFluxo de TESTE. Não recebe mensagens reais (endereço próprio) e não envia nada ao WhatsApp.\nUsa a tabela bot_envio_trava e a função fn_bot_ganhou_envio.\n\n1. Monta a resposta e dá um nome a ela (chave)\n2. Pergunta ao banco: \"ganhei o envio?\"\n3. Só a PRIMEIRA execução com a mesma chave em 20s responde\n4. Se o banco falhar, responde mesmo assim (o hóspede nunca fica sem resposta)",
+        "height": 220,
+        "width": 1760,
+        "color": 3
+      },
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        208,
+        -32
+      ],
+      "id": "f43bfeb8-0979-420d-bc65-7e84aa9f3c6d"
+    }
+  ],
+  "connections": {
+    "Recebe Mensagem (TESTE)": {
+      "main": [
+        [
+          {
+            "node": "Normaliza Dados",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normaliza Dados": {
+      "main": [
+        [
+          {
+            "node": "Monta Resposta (simulada)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monta Resposta (simulada)": {
+      "main": [
+        [
+          {
+            "node": "Chave de envio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chave de envio": {
+      "main": [
+        [
+          {
+            "node": "Tem chave?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem chave?": {
+      "main": [
+        [
+          {
+            "node": "Ganhou o envio?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responde (simulado)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ganhou o envio?": {
+      "main": [
+        [
+          {
+            "node": "Decide envio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide envio": {
+      "main": [
+        [
+          {
+            "node": "Responde (simulado)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
