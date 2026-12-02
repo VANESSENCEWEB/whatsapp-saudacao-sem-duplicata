@@ -3,6 +3,8 @@
 
 Como resolvi o problema do chatbot de WhatsApp da Recife Flats Temporada, que mandava a mesma saudação várias vezes quando o hóspede escrevia rápido.
 
+![Antes: três saudações iguais. Depois: só a primeira execução ganha o envio e responde](docs/assets/saudacao-chave-envio.gif)
+
 
 ## O problema
 
@@ -26,73 +28,92 @@ O nome técnico disso é **condição de corrida** (*race condition*): o resulta
 
 ## A solução
 
-Em vez de responder na hora, o chatbot agora coloca cada mensagem numa **sala de espera** (um *buffer*) e aguarda alguns segundos para ver se o hóspede ainda vai escrever mais.
+Antes de enviar qualquer resposta, cada execução faz uma pergunta ao banco de dados: **"posso mandar esta resposta nesta conversa?"**
 
-Depois da espera, cada execução faz uma única pergunta ao banco: **"a minha mensagem é a mais recente desta conversa?"**
+- A **primeira** execução ouve "sim", envia e deixa uma **trava** de 20 segundos para aquela resposta.
+- As outras, que chegam logo depois querendo mandar a mesma coisa, ouvem "não" e ficam quietas.
 
-- Se **não** for, ela fica quieta: outra mensagem chegou depois e vai cuidar da resposta.
-- Se **for**, ela responde **uma vez só**, já com todas as mensagens juntas.
+Voltando aos atendentes: agora existe um **livro de registro** ao lado do telefone. Quem vai atender escreve o nome primeiro, e quem chega depois vê o nome escrito e volta para o lugar.
 
-Voltando aos atendentes: agora existe uma regra clara de que só atende quem ouviu o último toque.
+Essa solução está **em produção** no chatbot da Recife Flats Temporada.
 
 ## Como funciona
 
 ```text
-Mensagem chega → Grava no buffer → Espera 30s → Sou a última?
-                                                   ├─ sim → Responde uma vez
-                                                   └─ não → Fica quieta
+Mensagem chega → Chatbot monta a resposta → Chave de envio → Ganhou o envio?
+                                                               ├─ sim → Responde
+                                                               ├─ não → Fica quieta
+                                                               └─ banco falhou → Responde mesmo assim
 ```
 
-1. **Grava no buffer:** cada mensagem vira uma linha na tabela `message_buffer` e recebe um `id` crescente, ou seja, quem chegou depois tem `id` maior. Veja [`sql/01-tabela.sql`](sql/01-tabela.sql).
-2. **Espera 30s:** o fluxo do n8n pausa e dá tempo para o hóspede terminar de escrever.
-3. **Sou a última?:** uma consulta verifica se existe mensagem mais nova na mesma conversa e, ao mesmo tempo, marca as pendentes como respondidas. Veja [`sql/02-sou-a-ultima.sql`](sql/02-sou-a-ultima.sql).
-4. **Responde ou ignora:** um nó IF olha o resultado. Se `total > 0`, responde; se `total = 0`, encerra sem fazer nada.
+1. **Chatbot monta a resposta:** a lógica normal decide o que responder (no projeto real, o nó *Motor de Estado*).
+2. **Chave de envio:** dá um "nome" para a resposta. A saudação vira `abertura`, uma consulta de reserva vira `consulta:<código>`, e qualquer outro texto vira `texto:<conteúdo>`. Duas execuções com a mesma chave na mesma conversa estão tentando mandar a **mesma** resposta.
+3. **Ganhou o envio?:** chama a função `fn_bot_ganhou_envio(conversa, chave, 20)` no banco. Ela tenta gravar uma linha na tabela `bot_envio_trava` valendo por 20 segundos. Veja [`sql/01-tabela.sql`](sql/01-tabela.sql) e [`sql/02-ganhou-envio.sql`](sql/02-ganhou-envio.sql).
+4. **Decide envio:** se a função respondeu `false`, a execução termina sem enviar. Caso contrário, a resposta segue para o WhatsApp.
 
-Os diagramas de antes e depois estão em [`docs/fluxo.md`](docs/fluxo.md), e o fluxo pronto para importar no n8n está em [`n8n/fluxo-exemplo.json`](n8n/fluxo-exemplo.json).
+Os diagramas estão em [`docs/fluxo.md`](docs/fluxo.md), e o fluxo pronto para importar no n8n está em [`n8n/fluxo-exemplo.json`](n8n/fluxo-exemplo.json).
 
 ## Por que é seguro
 
-O ponto delicado é o mesmo do problema original: várias execuções podem chegar à pergunta "sou a última?" **no mesmo instante**.
+O ponto delicado é o mesmo do problema original: várias execuções podem chegar à pergunta **no mesmo instante**.
 
-Por isso a verificação e a marcação acontecem em **um único comando `UPDATE`**, que é atômico. O banco (Postgres) garante que, se duas execuções tentarem marcar as mesmas mensagens juntas, só uma consegue. A outra recebe `total = 0` e fica quieta.
+Por isso a função usa **um único comando** `INSERT ... ON CONFLICT`, que é atômico. A tabela tem chave primária em `(conversation_id, chave)`, então não podem existir duas linhas iguais. Se duas execuções tentarem gravar juntas, o banco (Postgres) faz uma esperar a outra: a primeira grava e recebe `true`, e a segunda encontra a trava ativa e recebe `false`.
 
-Se fosse feito em dois passos (primeiro *consultar*, depois *marcar*), as execuções poderiam consultar ao mesmo tempo, todas ouviriam "pode responder", e a duplicata voltaria.
+Se fosse feito em dois passos (primeiro *consultar* se existe trava, depois *gravar*), as execuções poderiam consultar ao mesmo tempo, todas ouviriam "não tem trava", e a duplicata voltaria.
 
 Além disso:
 
-- A tabela tem **RLS** (Row Level Security) ligado e nenhuma política pública: só o servidor (n8n) acessa os dados.
-- O fluxo de exemplo **não traz credenciais**: cada pessoa conecta o próprio banco ao importar.
-- Os valores entram na consulta como **parâmetros** (`$1`, `$2`), nunca colados no texto do SQL, o que evita *SQL injection*.
+- **Nunca deixa o hóspede sem resposta:** se o banco falhar ou não conectar em 2 segundos, o nó segue em frente e o bot responde. Uma saudação repetida de vez em quando é melhor que silêncio.
+- **A trava vence sozinha:** depois de 20 segundos, a mesma resposta pode ser enviada de novo, por exemplo se o hóspede pedir o menu outra vez.
+- A tabela tem **RLS** (Row Level Security) ligado e nenhuma política pública: só o servidor (n8n) acessa.
+- A função usa `set search_path to ''`, então não pode ser enganada por tabelas com o mesmo nome em outro esquema.
+- O fluxo de exemplo **não traz credenciais**, e os valores entram na consulta como **parâmetros** (`$1`, `$2`), o que evita *SQL injection*.
+
+No projeto real existe ainda uma segunda camada, dentro do *Motor de Estado*: uma trava em memória que faz a segunda execução de uma conversa esperar a primeira gravar o estado antes de ler.
 
 ## Como testar
 
 Você vai precisar de um banco Postgres (eu usei o [Supabase](https://supabase.com)) e de um [n8n](https://n8n.io).
 
-1. **Crie a tabela:** rode [`sql/01-tabela.sql`](sql/01-tabela.sql) no editor SQL do banco.
+1. **Crie a tabela e a função:** rode [`sql/01-tabela.sql`](sql/01-tabela.sql) e depois [`sql/02-ganhou-envio.sql`](sql/02-ganhou-envio.sql) no editor SQL do banco.
 2. **Importe o fluxo:** no n8n, use *Import from File* e escolha [`n8n/fluxo-exemplo.json`](n8n/fluxo-exemplo.json).
-3. **Conecte o banco:** nos nós **Grava no Buffer** e **Sou a última?**, selecione a sua credencial Postgres.
+3. **Conecte o banco:** no nó **Ganhou o envio?**, selecione a sua credencial Postgres.
 4. **Ative o fluxo** e mande três mensagens seguidas para o webhook, simulando o hóspede:
 
 ```bash
-URL="https://SEU-N8N/webhook/teste-saudacao-buffer"
+URL="https://SEU-N8N/webhook/teste-chave-envio"
 
-curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "Oi"}'
-curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "tudo bem?"}'
-curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "cheguei"}'
+curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "Oi"}' &
+curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "tudo bem?"}' &
+curl -X POST "$URL" -H "Content-Type: application/json" -d '{"conversation_id": 999001, "content": "cheguei"}' &
+wait
 ```
 
-5. **Confira as execuções** depois de uns 30 segundos: as duas primeiras terminam em **Ignora (não é a última)** e só a terceira chega em **Responde (simulado)**, com uma saudação só e o campo `mensagens` valendo `Oi | tudo bem? | cheguei`.
+5. **Confira as execuções:** só uma chega em **Responde (simulado)**. Nas outras duas, **Ganhou o envio?** devolve `ganhou: false` e o fluxo para em **Decide envio**.
+
+Também dá para testar só a função, direto no editor SQL:
+
+```sql
+select public.fn_bot_ganhou_envio(999001, 'abertura', 20);  -- true: ganhou
+select public.fn_bot_ganhou_envio(999001, 'abertura', 20);  -- false: trava ativa
+-- espere 20 segundos e rode de novo: true outra vez
+```
 
 > O nó de resposta é simulado de propósito. Em produção, ele é trocado pelo envio real da mensagem (no meu caso, pelo Chatwoot).
 
+## Primeira ideia: buffer
+
+Antes dessa solução, testei um **buffer**: cada mensagem esperava 30 segundos numa "sala de espera" e só a última respondia, juntando tudo. Funcionou em teste, mas atrasava toda resposta e deixava o hóspede sem resposta se a última execução falhasse. O código e a comparação estão em [`primeira-ideia-buffer/`](primeira-ideia-buffer/).
+
 ## Limitações e próximos passos
 
-- **A tabela cresce com o tempo:** as mensagens marcadas como respondidas continuam guardadas. Vale criar uma limpeza periódica, por exemplo apagando o que tem mais de 7 dias.
-- **Depende da última execução:** se a execução da última mensagem falhar (queda do n8n, erro de rede), as anteriores já desistiram e o hóspede fica sem resposta. Um próximo passo é ter uma rotina que procure mensagens pendentes antigas e responda.
-- **30 segundos é uma escolha:** menos tempo responde mais rápido, mas aumenta a chance de cortar o hóspede no meio do raciocínio. Mais tempo junta melhor as mensagens, mas a resposta demora. O ideal é ajustar olhando conversas reais.
+- **Não junta mensagens:** se o hóspede manda "Oi" e "cheguei", o bot responde à saudação uma vez só, mas não trata as duas mensagens como uma coisa só. Para isso, o buffer é melhor.
+- **A tabela cresce devagar:** cada texto diferente vira uma linha nova e nada apaga as travas vencidas. Deixei uma sugestão de limpeza diária em [`sql/03-limpeza.sql`](sql/03-limpeza.sql).
+- **20 segundos é uma escolha:** pouco tempo deixa passar repetições lentas, e muito tempo pode barrar uma resposta que o hóspede pediu de novo de propósito.
 
 ## O que aprendi
 
 - Um bug que só aparece quando as coisas acontecem **ao mesmo tempo** não se resolve com mais um `IF`: é preciso um ponto único que decida por todos, e o banco de dados é bom nisso.
 - **Consultar e depois agir** em dois passos abre espaço para condição de corrida. Juntar tudo num comando atômico fecha essa porta.
+- A primeira solução que funciona nem sempre é a que vai para produção. Comparar o buffer com a chave de envio, pensando em tempo de resposta e no que acontece quando algo falha, mudou a escolha.
 - Explicar o problema com uma analogia simples (os três atendentes) ajudou a mostrar o bug para quem não é da área antes de falar em código.
